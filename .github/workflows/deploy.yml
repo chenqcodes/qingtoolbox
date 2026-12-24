@@ -10,11 +10,17 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+concurrency:
+  group: qingtoolbox-pages-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      manifest_digest: ${{ steps.indexnow.outputs.digest }}
     steps:
       - uses: actions/checkout@v6
 
@@ -30,9 +36,31 @@ jobs:
         run: node --import tsx --test src/scripts/astro-today/*.test.ts src/scripts/sat-pass/*.test.ts
       - run: npm run build
 
+      - name: Validate canonical pages and build IndexNow manifest
+        if: github.ref == 'refs/heads/main'
+        id: indexnow
+        run: |
+          python3 -m unittest discover -s scripts/seo/indexnow -p 'test_*.py'
+          npm run qa:seo
+          digest=$(python3 scripts/seo/indexnow/manifest.py dist)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
       - name: Deploy
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy dist --project-name=qingtoolbox
+
+  indexnow:
+    needs: deploy
+    if: success() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Submit production URL changes
+        env:
+          MANIFEST_DIGEST: ${{ needs.deploy.outputs.manifest_digest }}
+        run: bash scripts/seo/indexnow/run.sh
